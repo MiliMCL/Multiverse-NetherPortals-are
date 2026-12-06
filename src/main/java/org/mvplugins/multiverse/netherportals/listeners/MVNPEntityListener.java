@@ -25,8 +25,10 @@ import org.bukkit.event.EventPriority;
 import org.bukkit.event.entity.EntityPortalEnterEvent;
 import org.bukkit.event.entity.EntityPortalEvent;
 import org.bukkit.event.entity.EntityPortalExitEvent;
+import org.bukkit.event.player.PlayerTeleportEvent;
 import org.bukkit.util.Vector;
 import org.mvplugins.multiverse.core.command.MVCommandManager;
+import org.mvplugins.multiverse.core.utils.Schedulers;
 import org.mvplugins.multiverse.core.teleportation.LocationManipulation;
 import org.mvplugins.multiverse.core.event.MVPlayerTouchedPortalEvent;
 import org.mvplugins.multiverse.core.world.LoadedMultiverseWorld;
@@ -39,8 +41,8 @@ import org.jvnet.hk2.annotations.Service;
 import org.mvplugins.multiverse.netherportals.utils.customportals.CustomPortalsHandler;
 
 import java.util.Date;
-import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 import static org.mvplugins.multiverse.core.locale.message.MessageReplacement.Replace.WORLD;
 import static org.mvplugins.multiverse.core.locale.message.MessageReplacement.replace;
@@ -50,6 +52,10 @@ final class MVNPEntityListener implements MVNPListener {
 
     private static final int COOLDOWN = 250;
 
+    /**
+     * 记录玩家被弹回的时间，用于防止正反馈循环。会被区域线程上的事件回调读写，
+     * 因此使用并发容器。
+     */
     private final Map<String, Date> playerErrors;
 
     private final NetherPortalsConfig config;
@@ -82,7 +88,7 @@ final class MVNPEntityListener implements MVNPListener {
             @NotNull MVEventRecord eventRecord,
             @NotNull EndPlatformCreator endPlatformCreator,
             @NotNull CustomPortalsHandler customPortalsHandler) {
-        this.playerErrors = new HashMap<>();
+        this.playerErrors = new ConcurrentHashMap<>();
         this.config = config;
         this.linksManager = linksManager;
         this.nameChecker = nameChecker;
@@ -149,8 +155,17 @@ final class MVNPEntityListener implements MVNPListener {
             }
 
             debugMessage.append(". They will be bounced back!");
-            p.teleport(p.getLocation().clone().add(newVecX, .2, newVecZ));
-            p.setVelocity(new Vector(newVecX, .6, newVecZ));
+            // Arbor-re 在区域线程上禁用了同步 teleport，必须使用 teleportAsync；
+            // 速度设置属于实体状态修改，放到传送完成回调后再经由 EntityScheduler 执行。
+            Location bounceTarget = p.getLocation().clone().add(newVecX, .2, newVecZ);
+            Vector bounceVelocity = new Vector(newVecX, .6, newVecZ);
+            p.teleportAsync(bounceTarget, PlayerTeleportEvent.TeleportCause.PLUGIN)
+                    .thenAccept(teleported -> {
+                        if (!Boolean.TRUE.equals(teleported) || !p.isOnline()) {
+                            return;
+                        }
+                        Schedulers.onEntity(p, () -> p.setVelocity(bounceVelocity));
+                    });
             playerBounced = true;
         } else {
             debugMessage.append(" entered an Unsupported Portal Type (").append(type).append(").");
@@ -229,13 +244,11 @@ final class MVNPEntityListener implements MVNPListener {
             Logging.finest("Someone requested that this player be bounced back!");
         }
 
-        if (this.playerErrors.containsKey(player.getName())) {
-            Date lastTry = this.playerErrors.get(player.getName());
-            if (lastTry.getTime() + COOLDOWN > new Date().getTime()) {
-                return;
-            }
-            this.playerErrors.remove(player.getName());
+        Date lastTry = this.playerErrors.get(player.getName());
+        if (lastTry != null && lastTry.getTime() + COOLDOWN > new Date().getTime()) {
+            return;
         }
+        this.playerErrors.remove(player.getName());
 
         String currentWorld = currentLocation.getWorld().getName();
         WorldLinkType worldLinkType = WorldLinkType.fromPortalType(type).getOrNull();
@@ -373,12 +386,21 @@ final class MVNPEntityListener implements MVNPListener {
 
         // If we are going to the end from anywhere
         if (newToWorld.getEnvironment() == World.Environment.THE_END && type == PortalType.ENDER) {
-            Location spawnLocation = endPlatformCreator.getVanillaLocation(entity, newToWorld);
-            event.setTo(spawnLocation);
-            endPlatformCreator.createEndPlatform(spawnLocation.getWorld(), config.isEndPlatformDropBlocks());
+            // Arbor-re（Folia 系）的异步传送门逻辑在把实体放入末地前会调用
+            // EndPlatformFeature.createEndPlatform 生成黑曜石平台（见 findOrCreatePortalAsync），
+            // 因此这里不再手写平台：该调用会从源区域线程跨区写方块，触发 TickThread 校验异常。
+            event.setTo(endPlatformCreator.getVanillaLocation(entity, newToWorld));
         }
     }
 
+    /**
+     * 玩家离开传送门的清理。
+     * <p>
+     * 注意：{@code EntityPortalExitEvent} 在 Arbor-re 上不会触发（{@code Entity.teleport}
+     * 路径已被禁用），因此记录清理主要依赖 {@link MVEventRecord} 的轮询任务；本监听仅作为
+     * 其它平台上的兜底，不构成清理依据。
+     * </p>
+     */
     @EventMethod
     public void onEntityPortalExit(EntityPortalExitEvent event) {
         if (event.getEntity() instanceof Player player) {

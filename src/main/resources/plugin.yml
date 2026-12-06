@@ -5,5 +5,7 @@ website: 'https://modrinth.com/plugin/multiverse-netherportals'
 description: 'Make nether and end portals work just like vanilla with minimal setup!'
 version: ${version}
 api-version: 1.13
+# Arbor-re（Folia 系）按 plugin.yml 的 folia-supported 标记决定插件能否加载，必须显式声明。
+folia-supported: true
 depend: ['Multiverse-Core']
 softdepend: ['Multiverse-Portals']

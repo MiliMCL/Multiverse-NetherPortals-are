@@ -65,32 +65,32 @@ class LinkCommand extends NetherPortalsCommand {
         ParsedCommandFlags parsedFlags = flags.parse(flagArray);
         boolean isBidirectional = parsedFlags.hasFlag(flags.bidirectional);
 
+        // 链接的内存修改已由 LinksManager 内部加锁完成，命令线程（全局 tick）无需再做额外同步。
         this.linksManager.addWorldLink(fromWorld, toWorld, worldLinkType);
         if (isBidirectional) {
             this.linksManager.addWorldLink(toWorld, fromWorld, worldLinkType);
         }
 
-        this.linksManager.save()
-                .onFailure(error -> issuer.sendError(MVNPi18n.LINK_FAILED,
-                        Replace.ERROR.with(error)))
-                .onSuccess(ignore -> {
-                    if (fromWorld.getName().equals(toWorld.getName())) {
-                        issuer.sendMessage(MVNPi18n.LINK_DISABLED,
-                                replace("{linkType}").with(worldLinkType),
-                                Replace.WORLD.with(toWorld.getAliasOrName()));
-                        return;
-                    }
-                    issuer.sendMessage(MVNPi18n.LINK_SUCCESS,
-                            replace("{linkType}").with(worldLinkType),
-                            replace("{fromWorld}").with(fromWorld.getAliasOrName()),
-                            replace("{toWorld}").with(toWorld.getAliasOrName()));
-                    if (isBidirectional) {
-                        issuer.sendMessage(MVNPi18n.LINK_SUCCESS,
-                                replace("{linkType}").with(worldLinkType),
-                                replace("{fromWorld}").with(toWorld.getAliasOrName()),
-                                replace("{toWorld}").with(fromWorld.getAliasOrName()));
-                    }
-                });
+        // 落盘交给平台异步调度器：Arbor-re 上命令运行在全局 tick 线程，直接写文件会阻塞主循环。
+        // 保存失败由 LinksManager.save() 记录日志；此处先按内存结果反馈玩家。
+        this.linksManager.saveAsync();
+
+        if (fromWorld.getName().equals(toWorld.getName())) {
+            issuer.sendMessage(MVNPi18n.LINK_DISABLED,
+                    replace("{linkType}").with(worldLinkType),
+                    Replace.WORLD.with(toWorld.getAliasOrName()));
+            return;
+        }
+        issuer.sendMessage(MVNPi18n.LINK_SUCCESS,
+                replace("{linkType}").with(worldLinkType),
+                replace("{fromWorld}").with(fromWorld.getAliasOrName()),
+                replace("{toWorld}").with(toWorld.getAliasOrName()));
+        if (isBidirectional) {
+            issuer.sendMessage(MVNPi18n.LINK_SUCCESS,
+                    replace("{linkType}").with(worldLinkType),
+                    replace("{fromWorld}").with(toWorld.getAliasOrName()),
+                    replace("{toWorld}").with(fromWorld.getAliasOrName()));
+        }
     }
 
     @Service

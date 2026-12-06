@@ -71,13 +71,18 @@ public class MVLinkChecker {
             String entityType = (e instanceof Player) ? " player " : " entity ";
             Logging.fine("Finding new teleport location for" + entityType + e.getName() + " to world " + worldString);
 
+            // 在传入 Location 的副本上换算坐标并切换世界。原实现直接改写入参，
+            // 而调用方（如 MVNPEntityListener）传入的是 event.getFrom()，会污染事件状态
+            // 并影响后续监听器。
+            Location targetLocation = fromLocation.clone();
+
             // Set the output location to the same XYZ coords but different world
             double fromScaling = tpFrom.getScale();
             double toScaling = tpTo.getScale();
 
-            this.scaleLocation(fromLocation, fromScaling / toScaling);
-            fromLocation.setWorld(tpTo.getBukkitWorld().getOrNull());
-            return fromLocation;
+            this.scaleLocation(targetLocation, fromScaling / toScaling);
+            targetLocation.setWorld(tpTo.getBukkitWorld().getOrNull());
+            return targetLocation;
         }
 
         return null;

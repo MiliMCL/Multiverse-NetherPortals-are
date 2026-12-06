@@ -177,9 +177,12 @@ final class MVNPPlayerListener implements MVNPListener {
         } else if (fromWorld.getEnvironment() == World.Environment.NETHER && type == PortalType.NETHER) {
             event.setCanCreatePortal(true);
         } else if (toWorld.getEnvironment() == World.Environment.THE_END && type == PortalType.ENDER) {
-            Location spawnLocation = endPlatformCreator.getVanillaLocation(player, event.getTo().getWorld());
-            event.setTo(spawnLocation);
-            endPlatformCreator.createEndPlatform(spawnLocation.getWorld(), config.isEndPlatformDropBlocks());
+            // Arbor-re（Folia 系）的异步传送门逻辑在把玩家放入末地前会调用
+            // EndPlatformFeature.createEndPlatform 生成黑曜石平台（见 findOrCreatePortalAsync）。
+            // 原实现在此处从源区域线程直接写目标末地的 (100,49,0) 附近方块，属于跨区访问，
+            // 会被 TickThread 校验拒绝；且 EntityPortalEvent/PlayerPortalEvent 在 Arbor-re 的
+            // 异步传送路径中本就不会触发，因此这里只保留落点设置，不再手写平台。
+            event.setTo(endPlatformCreator.getVanillaLocation(player, event.getTo().getWorld()));
         }
     }
 }

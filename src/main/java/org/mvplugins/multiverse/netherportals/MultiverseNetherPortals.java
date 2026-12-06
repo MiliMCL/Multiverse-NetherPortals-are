@@ -64,6 +64,10 @@ public class MultiverseNetherPortals extends MultiverseModule {
         }
         this.setUpLocales();
         commandCompletionsProvider.get();
+        // 命令通过核心 fork 的 MVCommandManager 注册，其 createRootCommand 返回的 MVRootCommand
+        // 会在区域线程（!RegionizedServer.isGlobalTickThread() && Bukkit.isPrimaryThread()）把整个
+        // 命令派发用 GlobalRegionScheduler.runDelayed(plugin, ..., 1) 延迟一个 tick 到全局 tick 执行。
+        // 因此 /mvnp 及各旧别名无需在本插件内再包一层延迟。
         this.registerCommands(NetherPortalsCommand.class);
         this.registerDynamicListeners(MVNPListener.class);
         this.setupMetrics();

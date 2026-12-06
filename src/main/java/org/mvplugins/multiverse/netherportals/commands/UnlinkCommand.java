@@ -109,21 +109,20 @@ class UnlinkCommand extends NetherPortalsCommand {
             return;
         }
 
-        this.linksManager.save()
-                .onFailure(error -> issuer.sendError(MVNPi18n.UNLINK_FAILED,
-                        Replace.ERROR.with(error)))
-                .onSuccess(ignore -> {
-                    if (fromWorldName.equals(toWorldName)) {
-                        issuer.sendMessage(MVNPi18n.UNLINK_ENABLED,
-                                replace("{linkType}").with(worldLinkType),
-                                Replace.WORLD.with(fromWorldName));
-                        return;
-                    }
-                    issuer.sendMessage(MVNPi18n.UNLINK_SUCCESS,
-                            replace("{linkType}").with(worldLinkType),
-                            replace("{fromWorld}").with(fromWorldName),
-                            replace("{toWorld}").with(toWorldName));
-                });
+        // 内存修改已加锁完成；落盘交给异步调度器，避免阻塞全局 tick 线程。
+        // 保存失败由 LinksManager.save() 记录日志；此处先按内存结果反馈玩家。
+        this.linksManager.saveAsync();
+
+        if (fromWorldName.equals(toWorldName)) {
+            issuer.sendMessage(MVNPi18n.UNLINK_ENABLED,
+                    replace("{linkType}").with(worldLinkType),
+                    Replace.WORLD.with(fromWorldName));
+            return;
+        }
+        issuer.sendMessage(MVNPi18n.UNLINK_SUCCESS,
+                replace("{linkType}").with(worldLinkType),
+                replace("{fromWorld}").with(fromWorldName),
+                replace("{toWorld}").with(toWorldName));
     }
 
     private Option<MultiverseWorld> resolveFromWorldString(@NotNull String fromWorldString) {

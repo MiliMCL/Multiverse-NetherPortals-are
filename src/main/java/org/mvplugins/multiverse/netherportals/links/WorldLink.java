@@ -37,7 +37,7 @@ public final class WorldLink {
         this.links = new EnumMap<>(WorldLinkType.class);
     }
 
-    void load(@NotNull ConfigurationSection configurationSection) {
+    synchronized void load(@NotNull ConfigurationSection configurationSection) {
         links.clear();
         for (WorldLinkType worldLinkType : WorldLinkType.values()) {
             Option.of(configurationSection.getString(worldLinkType.getConfigKey()))
@@ -45,7 +45,7 @@ public final class WorldLink {
         }
     }
 
-    @NotNull ConfigurationSection save() {
+    synchronized @NotNull ConfigurationSection save() {
         MemoryConfiguration configuration = new MemoryConfiguration();
         links.forEach((worldLinkType, link) ->
                 configuration.set(worldLinkType.getConfigKey(), link));
@@ -71,7 +71,7 @@ public final class WorldLink {
      * @since 5.1
      */
     @ApiStatus.AvailableSince("5.1")
-    public @NotNull Option<String> getLinkTo(@NotNull WorldLinkType worldLinkType) {
+    public synchronized @NotNull Option<String> getLinkTo(@NotNull WorldLinkType worldLinkType) {
         return Option.of(links.get(worldLinkType));
     }
 
@@ -83,7 +83,7 @@ public final class WorldLink {
      * @since 5.1
      */
     @ApiStatus.AvailableSince("5.1")
-    public void setLinkTo(@NotNull WorldLinkType worldLinkType, @NotNull String link) {
+    public synchronized void setLinkTo(@NotNull WorldLinkType worldLinkType, @NotNull String link) {
         links.put(worldLinkType, link);
     }
 
@@ -94,7 +94,7 @@ public final class WorldLink {
      * @since 5.1
      */
     @ApiStatus.AvailableSince("5.1")
-    public void removeLinkTo(@NotNull WorldLinkType worldLinkType) {
+    public synchronized void removeLinkTo(@NotNull WorldLinkType worldLinkType) {
         links.remove(worldLinkType);
     }
 
@@ -105,7 +105,7 @@ public final class WorldLink {
      * @since 5.1
      */
     @ApiStatus.AvailableSince("5.1")
-    public boolean hasLinks() {
+    public synchronized boolean hasLinks() {
         return !links.isEmpty();
     }
 }

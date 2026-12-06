@@ -15,7 +15,12 @@ import org.jvnet.hk2.annotations.Service;
 public class EndPlatformCreator {
 
     /**
-     * Creates an end platform at the specified {@code Block}
+     * Creates an end platform at the specified {@code Block}.
+     * <p>
+     * 警告：本方法会直接改写 (100,49,0) 附近的方块，只能由拥有目标区块的区域线程调用。
+     * Arbor-re（Folia 系）的异步传送门逻辑已经会在放入实体前生成末地平台，插件内部不应再调用
+     * 本方法；保留它是为了兼容可能仍在使用的外部 API。
+     * </p>
      *
      * @param world The world to create the platform in
      * @param dropEndBlocks If the platform should drop the broken blocks or delete them

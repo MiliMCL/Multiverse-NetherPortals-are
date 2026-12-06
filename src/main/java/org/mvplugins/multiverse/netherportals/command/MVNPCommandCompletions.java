@@ -34,6 +34,8 @@ public class MVNPCommandCompletions {
     private Collection<String> suggestWorldsWithLinks(BukkitCommandCompletionContext context) {
         return Try.of(() -> {
             WorldLinkType linkType = context.getContextValue(WorldLinkType.class);
+            // ACF 异步补全运行在独立线程上；getWorldLinks() 返回加锁后的不可变快照，
+            // 避免与命令线程修改链接时产生并发遍历。
             return linksManager.getWorldLinks().stream()
                     .filter(worldLink -> worldLink.getLinkTo(linkType).isDefined())
                     .map(WorldLink::getFrom)

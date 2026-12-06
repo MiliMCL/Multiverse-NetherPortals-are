@@ -5,10 +5,14 @@ import java.io.IOException;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.SortedMap;
 import java.util.TreeMap;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.locks.ReadWriteLock;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 
 import com.dumptruckman.minecraft.util.Logging;
 import org.bukkit.configuration.ConfigurationSection;
@@ -19,6 +23,7 @@ import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.UnmodifiableView;
 import org.jvnet.hk2.annotations.Service;
+import org.mvplugins.multiverse.core.utils.Schedulers;
 import org.mvplugins.multiverse.core.world.MultiverseWorld;
 import org.mvplugins.multiverse.external.jakarta.inject.Inject;
 import org.mvplugins.multiverse.external.vavr.control.Option;
@@ -44,7 +49,19 @@ public final class LinksManager {
     private final File linksConfigFile;
     private final NetherPortalsConfig config;
 
-    private YamlConfiguration linksConfig;
+    /**
+     * 保护 {@link #worldLinkMap} 的读写锁。命令在全局 tick 线程修改链接，而区域线程上的事件
+     * 与异步补全会读取链接，因此所有结构变更与遍历都必须加锁。
+     */
+    private final ReadWriteLock linksLock = new ReentrantReadWriteLock();
+
+    /** 结构版本号：每次增删链接都会自增，用于避免并发异步落盘写入过期快照。 */
+    private final AtomicLong revision = new AtomicLong();
+
+    /** 串行化磁盘写入，保证版本检查与写盘之间的原子性。 */
+    private final Object ioLock = new Object();
+
+    private volatile YamlConfiguration linksConfig;
 
     @Inject
     LinksManager(@NotNull MultiverseNetherPortals plugin, @NotNull NetherPortalsConfig config) {
@@ -91,8 +108,14 @@ public final class LinksManager {
                 parsedWorldLinks.put(worldName, worldLink);
             }
         }
-        worldLinkMap.clear();
-        worldLinkMap.putAll(parsedWorldLinks);
+        linksLock.writeLock().lock();
+        try {
+            worldLinkMap.clear();
+            worldLinkMap.putAll(parsedWorldLinks);
+            revision.incrementAndGet();
+        } finally {
+            linksLock.writeLock().unlock();
+        }
     }
 
     /**
@@ -114,16 +137,55 @@ public final class LinksManager {
      */
     @ApiStatus.AvailableSince("5.1")
     public Try<Void> save() {
-        return Try.run(() -> {
-                    if (!isLoaded()) {
-                        throw new IllegalStateException("LinksManager is not loaded!");
-                    }
-                    linksConfig = new YamlConfiguration();
-                    worldLinkMap.forEach((worldName, worldLink) ->
-                            linksConfig.set(encodeConfigKey(worldName), worldLink.save()));
-                    linksConfig.save(linksConfigFile);
-                })
-                .onFailure(e -> Logging.severe("Failed to save links.yml file: %s", e.getMessage()));
+        final YamlConfiguration configToWrite;
+        final long revisionAtSnapshot;
+        linksLock.readLock().lock();
+        try {
+            if (!isLoaded()) {
+                throw new IllegalStateException("LinksManager is not loaded!");
+            }
+            revisionAtSnapshot = revision.get();
+            configToWrite = new YamlConfiguration();
+            worldLinkMap.forEach((worldName, worldLink) ->
+                    configToWrite.set(encodeConfigKey(worldName), worldLink.save()));
+            linksConfig = configToWrite;
+        } catch (RuntimeException e) {
+            Logging.severe("Failed to save links.yml file: %s", e.getMessage());
+            return Try.<Void>failure(e);
+        } finally {
+            linksLock.readLock().unlock();
+        }
+
+        synchronized (ioLock) {
+            // 快照之后若有其它线程修改了链接，本次写入已过期，直接放弃，
+            // 由更新的保存负责落盘，避免旧数据覆盖新数据。
+            if (revision.get() != revisionAtSnapshot) {
+                Logging.fine("链接在保存期间被修改，跳过本次已过期的写入。");
+                return Try.<Void>success(null);
+            }
+            try {
+                configToWrite.save(linksConfigFile);
+            } catch (IOException e) {
+                Logging.severe("Failed to save links.yml file: %s", e.getMessage());
+                return Try.<Void>failure(e);
+            }
+        }
+        return Try.<Void>success(null);
+    }
+
+    /**
+     * 异步保存所有世界链接到 links.yml。
+     * <p>
+     * 内存中的链接修改已由 {@link #addWorldLink} / {@link #removeWorldLink} 完成；本方法把磁盘写入
+     * 交给平台异步调度器，避免在全局 tick 线程或区域线程上做阻塞 IO。写盘前会重新校验版本，
+     * 若期间链接又被修改则跳过本次写入。
+     * </p>
+     *
+     * @since 5.1
+     */
+    @ApiStatus.AvailableSince("5.1")
+    public void saveAsync() {
+        Schedulers.async(this::save);
     }
 
     /**
@@ -135,7 +197,12 @@ public final class LinksManager {
      */
     @ApiStatus.AvailableSince("5.1")
     public @NotNull Option<WorldLink> getWorldLink(@NotNull String worldName) {
-        return Option.of(worldLinkMap.get(worldName));
+        linksLock.readLock().lock();
+        try {
+            return Option.of(worldLinkMap.get(worldName));
+        } finally {
+            linksLock.readLock().unlock();
+        }
     }
 
     /**
@@ -150,8 +217,13 @@ public final class LinksManager {
     public @NotNull Option<String> getWorldLink(
             @NotNull String worldName,
             @NotNull WorldLinkType worldLinkType) {
-        return getWorldLink(worldName)
-                .flatMap(worldLink -> worldLink.getLinkTo(worldLinkType));
+        linksLock.readLock().lock();
+        try {
+            return Option.of(worldLinkMap.get(worldName))
+                    .flatMap(worldLink -> worldLink.getLinkTo(worldLinkType));
+        } finally {
+            linksLock.readLock().unlock();
+        }
     }
 
     /**
@@ -162,7 +234,13 @@ public final class LinksManager {
      */
     @ApiStatus.AvailableSince("5.1")
     public @NotNull @UnmodifiableView Collection<WorldLink> getWorldLinks() {
-        return Collections.unmodifiableCollection(worldLinkMap.values());
+        linksLock.readLock().lock();
+        try {
+            // 返回快照而不是 live view：调用方（例如异步命令补全）可能不在加锁线程上遍历。
+            return List.copyOf(worldLinkMap.values());
+        } finally {
+            linksLock.readLock().unlock();
+        }
     }
 
     /**
@@ -175,8 +253,13 @@ public final class LinksManager {
     @ApiStatus.AvailableSince("5.1")
     public @NotNull Map<String, String> getLinksMapForType(@NotNull WorldLinkType worldLinkType) {
         Map<String, String> links = new LinkedHashMap<>();
-        worldLinkMap.forEach((worldName, worldLink) -> worldLink.getLinkTo(worldLinkType)
-                .peek(destination -> links.put(worldName, destination)));
+        linksLock.readLock().lock();
+        try {
+            worldLinkMap.forEach((worldName, worldLink) -> worldLink.getLinkTo(worldLinkType)
+                    .peek(destination -> links.put(worldName, destination)));
+        } finally {
+            linksLock.readLock().unlock();
+        }
         return links;
     }
 
@@ -194,10 +277,16 @@ public final class LinksManager {
             @NotNull String fromWorld,
             @NotNull String toWorld,
             @NotNull WorldLinkType worldLinkType) {
-        WorldLink worldLink = worldLinkMap.computeIfAbsent(fromWorld,
-                WorldLink::new);
-        worldLink.setLinkTo(worldLinkType, toWorld);
-        return true;
+        linksLock.writeLock().lock();
+        try {
+            WorldLink worldLink = worldLinkMap.computeIfAbsent(fromWorld,
+                    WorldLink::new);
+            worldLink.setLinkTo(worldLinkType, toWorld);
+            revision.incrementAndGet();
+            return true;
+        } finally {
+            linksLock.writeLock().unlock();
+        }
     }
 
     /**
@@ -229,15 +318,21 @@ public final class LinksManager {
     public boolean removeWorldLink(
             @NotNull String fromWorld,
             @NotNull WorldLinkType worldLinkType) {
-        WorldLink worldLink = worldLinkMap.get(fromWorld);
-        if (worldLink == null || worldLink.getLinkTo(worldLinkType).isEmpty()) {
-            return false;
+        linksLock.writeLock().lock();
+        try {
+            WorldLink worldLink = worldLinkMap.get(fromWorld);
+            if (worldLink == null || worldLink.getLinkTo(worldLinkType).isEmpty()) {
+                return false;
+            }
+            worldLink.removeLinkTo(worldLinkType);
+            if (!worldLink.hasLinks()) {
+                worldLinkMap.remove(fromWorld);
+            }
+            revision.incrementAndGet();
+            return true;
+        } finally {
+            linksLock.writeLock().unlock();
         }
-        worldLink.removeLinkTo(worldLinkType);
-        if (!worldLink.hasLinks()) {
-            worldLinkMap.remove(fromWorld);
-        }
-        return true;
     }
 
     /**
@@ -268,6 +363,15 @@ public final class LinksManager {
     }
 
     private int migrateLegacyWorldSections(Map<String, Object> worldSections, String parentPath) {
+        linksLock.writeLock().lock();
+        try {
+            return migrateLegacyWorldSectionsLocked(worldSections, parentPath);
+        } finally {
+            linksLock.writeLock().unlock();
+        }
+    }
+
+    private int migrateLegacyWorldSectionsLocked(Map<String, Object> worldSections, String parentPath) {
         int migratedLinks = 0;
         for (Map.Entry<String, Object> entry : worldSections.entrySet()) {
             String worldName = parentPath + entry.getKey();
@@ -297,6 +401,9 @@ public final class LinksManager {
                 worldLink.setLinkTo(WorldLinkType.END, endLink);
                 migratedLinks++;
             }
+        }
+        if (migratedLinks > 0) {
+            revision.incrementAndGet();
         }
         return migratedLinks;
     }

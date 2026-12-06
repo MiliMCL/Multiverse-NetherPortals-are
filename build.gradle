@@ -1,12 +1,25 @@
 plugins {
     id 'checkstyle'
-    id 'org.mvplugins.multiverse-plugin' version '1.2.0'
+    id 'org.mvplugins.multiverse-plugin' version '1.2.2'
+}
+
+// Arbor fork: Gradle runs on Java 21+, the toolchain compiles with Java 25 (Arbor-re API level).
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(25)
+    }
 }
 
 group = 'org.mvplugins.multiverse.netherportals'
 description = 'Multiverse-NetherPortals'
 
 repositories {
+    // Arbor fork: locally published Multiverse-Core / Multiverse-Portals forks.
+    maven {
+        name = 'mvLocalMaven'
+        url = uri('D:/gz/mv-local-maven')
+    }
+
     maven {
         name = 'enginehub'
         url = uri('https://maven.enginehub.org/repo/')
@@ -14,15 +27,16 @@ repositories {
 }
 
 configure(apiDependencies) {
-    serverApiVersion = '1.19.4-R0.1-SNAPSHOT'
-    mockBukkitServerApiVersion = '1.21'
-    mockBukkitVersion = '4.31.1'
+    // Arbor fork: compile against the Paper API level that Arbor-re ships (MC 26.2).
+    serverApiVersion = '26.2.build.135-stable'
+    mockBukkitServerApiVersion = '26.2'
+    mockBukkitVersion = '4.117.0'
 }
 
 dependencies {
     // Multiverse
-    externalPlugin 'org.mvplugins.multiverse.core:multiverse-core:5.0.0-SNAPSHOT'
-    externalPlugin 'org.mvplugins.multiverse.portals:multiverse-portals:5.0.0-SNAPSHOT'
+    externalPlugin 'org.mvplugins.multiverse.core:multiverse-core:local'
+    externalPlugin 'org.mvplugins.multiverse.portals:multiverse-portals:local'
 
     // Utils
     shadowed('com.dumptruckman.minecraft:Logging:1.1.1') {
